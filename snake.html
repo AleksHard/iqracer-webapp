@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>IQRacer — Змейка</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="games.css">
+<style>
+  :root { --board: min(92vw, calc(100vh - 380px), 480px); }
+  @supports (height: 100dvh) { :root { --board: min(92vw, calc(100dvh - 380px), 480px); } }
+  .board { overflow: hidden; }
+  canvas { width: 100%; height: 100%; display: block; border-radius: 14px; }
+  .msg {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    text-align: center; padding: 20px; font-size: 17px; font-weight: 600;
+    background: rgba(0,0,0,.35); color: #fff; border-radius: 14px; pointer-events: none;
+  }
+  .msg.hidden { display: none; }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(2, 52px); gap: 6px; }
+  .pad button { font-size: 22px; padding: 0; }
+  .pad .up { grid-column: 2; grid-row: 1; }
+  .pad .left { grid-column: 1; grid-row: 2; }
+  .pad .down { grid-column: 2; grid-row: 2; }
+  .pad .right { grid-column: 3; grid-row: 2; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>🐍 Змейка</h1>
+  <div class="goal" id="goal"></div>
+
+  <div class="stats">
+    <div class="stat"><b id="score">0</b><span>яблок</span></div>
+    <div class="stat"><b id="time">0:00</b><span>время</span></div>
+  </div>
+
+  <div class="board" id="board">
+    <canvas id="canvas"></canvas>
+    <div class="msg" id="msg">Нажмите стрелку или проведите пальцем по полю, чтобы начать</div>
+  </div>
+
+  <div class="pad">
+    <button class="up" data-d="up">▲</button>
+    <button class="left" data-d="left">◀</button>
+    <button class="down" data-d="down">▼</button>
+    <button class="right" data-d="right">▶</button>
+  </div>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="card">
+    <div class="big">🎉</div>
+    <h2>Змейка сыта!</h2>
+    <p id="resultLine"></p>
+    <p id="autoNote"></p>
+    <div class="actions">
+      <button id="sendBtn" style="display:none">✅ Отправить результат боту</button>
+    </div>
+  </div>
+</div>
+
+<script src="games.js"></script>
+<script>
+(function () {
+  'use strict';
+  var G = window.IQGame;
+
+  // ?goal=N — сколько яблок съесть (по умолчанию 15, от 5 до 50)
+  var GOAL = Math.min(Math.max(Number(G.params.get('goal')) || 15, 5), 50);
+  var N = 14;                         // поле N×N клеток
+  var START_MS = 190, MIN_MS = 120;   // скорость: шаг раз в … мс, понемногу ускоряется
+
+  document.getElementById('goal').textContent =
+    'Съешьте ' + GOAL + ' яблок 🍎. Стен нет: уйдёте за край — появитесь с другой стороны. Нельзя врезаться в себя.';
+
+  var canvas = document.getElementById('canvas');
+  var ctx = canvas.getContext('2d');
+  var msgEl = document.getElementById('msg');
+  var scoreEl = document.getElementById('score');
+  var timer = new G.Timer(document.getElementById('time'));
+
+  var DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+  var snake, dir, queue, apple, score, loopId = null, running = false, done = false;
+
+  function resize() {
+    var dpr = window.devicePixelRatio || 1;
+    var size = canvas.clientWidth;
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    draw();
+  }
+
+  function reset() {
+    var mid = Math.floor(N / 2);
+    snake = [[mid, mid], [mid - 1, mid], [mid - 2, mid]];   // голова — первая клетка
+    dir = 'right'; queue = []; score = 0;
+    scoreEl.textContent = '0/' + GOAL;
+    placeApple();
+    draw();
+  }
+
+  function placeApple() {
+    var free = [];
+    for (var x = 0; x < N; x++) for (var y = 0; y < N; y++) {
+      if (!snake.some(function (s) { return s[0] === x && s[1] === y; })) free.push([x, y]);
+    }
+    apple = free[Math.floor(Math.random() * free.length)];
+  }
+
+  function opposite(a, b) { return DIRS[a][0] === -DIRS[b][0] && DIRS[a][1] === -DIRS[b][1]; }
+
+  // Повороты копятся в очередь, чтобы два быстрых нажатия не потерялись и не развернули змейку на себя
+  function turn(d) {
+    if (done) return;
+    var last = queue.length ? queue[queue.length - 1] : dir;
+    if (d !== last && !opposite(d, last) && queue.length < 3) queue.push(d);
+    if (!running) start();
+  }
+
+  function start() {
+    running = true;
+    msgEl.classList.add('hidden');
+    timer.start();
+    schedule();
+  }
+
+  function speed() { return Math.max(MIN_MS, START_MS - score * 5); }
+  function schedule() { clearTimeout(loopId); loopId = setTimeout(step, speed()); }
+
+  function step() {
+    if (!running) return;
+    if (queue.length) dir = queue.shift();
+    var head = snake[0];
+    var nx = (head[0] + DIRS[dir][0] + N) % N, ny = (head[1] + DIRS[dir][1] + N) % N;
+    var eats = nx === apple[0] && ny === apple[1];
+    // хвост уходит вперёд, поэтому в клетку хвоста заходить можно (если яблоко не съедено)
+    var body = eats ? snake : snake.slice(0, -1);
+    if (body.some(function (s) { return s[0] === nx && s[1] === ny; })) { crash(); return; }
+    snake.unshift([nx, ny]);
+    if (eats) {
+      score++;
+      scoreEl.textContent = score + '/' + GOAL;
+      G.haptic('move');
+      if (score >= GOAL) { draw(); finish(); return; }
+      placeApple();
+    } else {
+      snake.pop();
+    }
+    draw();
+    schedule();
+  }
+
+  // Врезались в себя: начинаем заново, а время идёт дальше
+  function crash() {
+    running = false;
+    G.haptic('error');
+    msgEl.textContent = 'Ой! Змейка врезалась в себя. Нажмите стрелку, чтобы начать заново — время идёт.';
+    msgEl.classList.remove('hidden');
+    reset();
+  }
+
+  function finish() {
+    running = false; done = true;
+    timer.stop();
+    G.win('snake', score, timer.seconds, score + ' яблок · ' + G.fmtTime(timer.seconds));
+  }
+
+  function draw() {
+    if (!snake) return;
+    var w = canvas.width, c = w / N;
+    var css = getComputedStyle(document.documentElement);
+    ctx.clearRect(0, 0, w, w);
+    // клетчатый фон, чтобы было видно сетку
+    ctx.fillStyle = 'rgba(127,127,127,.10)';
+    for (var x = 0; x < N; x++) for (var y = 0; y < N; y++) {
+      if ((x + y) % 2) ctx.fillRect(x * c, y * c, c, c);
+    }
+    // яблоко
+    ctx.font = Math.floor(c * .85) + 'px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('🍎', apple[0] * c + c / 2, apple[1] * c + c / 2 + c * .05);
+    // змейка
+    var bodyColor = css.getPropertyValue('--btn').trim() || '#2481cc';
+    snake.forEach(function (s, i) {
+      ctx.fillStyle = i === 0 ? '#ff9f1c' : bodyColor;
+      var pad = i === 0 ? c * .04 : c * .1;
+      roundRect(s[0] * c + pad, s[1] * c + pad, c - 2 * pad, c - 2 * pad, c * .28);
+    });
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // ---------- Управление: кнопки, свайпы по полю, стрелки клавиатуры ----------
+  document.querySelector('.pad').addEventListener('pointerdown', function (ev) {
+    var b = ev.target.closest('button');
+    if (!b) return;
+    ev.preventDefault();
+    turn(b.dataset.d);
+  });
+
+  var touchStart = null;
+  var boardEl = document.getElementById('board');
+  boardEl.addEventListener('pointerdown', function (ev) { touchStart = [ev.clientX, ev.clientY]; });
+  boardEl.addEventListener('pointermove', function (ev) {
+    if (!touchStart) return;
+    var dx = ev.clientX - touchStart[0], dy = ev.clientY - touchStart[1];
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+    turn(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+    touchStart = [ev.clientX, ev.clientY];   // можно повернуть ещё раз, не отрывая палец
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) {
+    boardEl.addEventListener(t, function () { touchStart = null; });
+  });
+
+  var KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+  document.addEventListener('keydown', function (ev) {
+    if (KEYS[ev.key]) { ev.preventDefault(); turn(KEYS[ev.key]); }
+  });
+
+  // Свернули приложение — ставим на паузу, чтобы змейка не разбилась без игрока
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && running) {
+      running = false;
+      clearTimeout(loopId);
+      msgEl.textContent = 'Пауза. Нажмите стрелку, чтобы продолжить.';
+      msgEl.classList.remove('hidden');
+    }
+  });
+
+  window.addEventListener('resize', resize);
+  reset();
+  resize();
+})();
+</script>
+</body>
+</html>

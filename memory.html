@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>IQRacer — Мемори</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="games.css">
+<style>
+  .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px; }
+  .card-cell { perspective: 600px; cursor: pointer; }
+  .flip {
+    position: relative; width: 100%; height: 100%;
+    transition: transform .3s ease; transform-style: preserve-3d;
+  }
+  .card-cell.open .flip, .card-cell.done .flip { transform: rotateY(180deg); }
+  .side {
+    position: absolute; inset: 0; border-radius: 10px; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+    display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 5px rgba(0,0,0,.25);
+  }
+  .back {
+    background: var(--btn); color: var(--btn-text);
+    font-size: calc(var(--board) / 4 * .3); font-weight: 700;
+  }
+  .front {
+    background: var(--bg); transform: rotateY(180deg);
+    font-size: calc(var(--board) / 4 * .5);
+  }
+  .card-cell.done .front { background: var(--accent); }
+  .card-cell.miss .front { box-shadow: 0 0 0 3px #e63946; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>🃏 Мемори</h1>
+  <div class="goal">Найдите все пары одинаковых картинок.</div>
+
+  <div class="stats">
+    <div class="stat"><b id="pairs">0/8</b><span>пар</span></div>
+    <div class="stat"><b id="moves">0</b><span>ходов</span></div>
+    <div class="stat"><b id="time">0:00</b><span>время</span></div>
+  </div>
+
+  <div class="board" id="board"></div>
+
+  <div class="tip">Открывайте карточки по две. Совпали — остаются открытыми, нет — закроются сами. Запоминайте, где что лежит!</div>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="card">
+    <div class="big">🎉</div>
+    <h2>Все пары найдены!</h2>
+    <p id="resultLine"></p>
+    <p id="autoNote"></p>
+    <div class="actions">
+      <button id="sendBtn" style="display:none">✅ Отправить результат боту</button>
+    </div>
+  </div>
+</div>
+
+<script src="games.js"></script>
+<script>
+(function () {
+  'use strict';
+  var G = window.IQGame;
+
+  // Картинки Нячанга: фрукты, байк, фонарик, дракон, пальма, краб, цветок
+  var PICS = ['🥭', '🥥', '🛵', '🏮', '🐉', '🌴', '🦀', '🌺'];
+  var PAIRS = PICS.length;   // поле 4×4
+
+  var boardEl = document.getElementById('board');
+  var movesEl = document.getElementById('moves');
+  var pairsEl = document.getElementById('pairs');
+  var timer = new G.Timer(document.getElementById('time'));
+  var deck = [], open = [], found = 0, moves = 0, busy = false, solved = false;
+
+  function shuffle(a) {
+    for (var k = a.length - 1; k > 0; k--) {
+      var j = Math.floor(Math.random() * (k + 1)), t = a[k];
+      a[k] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+
+  function build() {
+    deck = shuffle(PICS.concat(PICS));
+    boardEl.innerHTML = '';
+    deck.forEach(function (pic, i) {
+      var cell = document.createElement('div');
+      cell.className = 'card-cell';
+      cell.dataset.i = i;
+      cell.innerHTML = '<div class="flip"><div class="side back">?</div><div class="side front"></div></div>';
+      cell.querySelector('.front').textContent = pic;
+      boardEl.appendChild(cell);
+    });
+  }
+
+  function cellAt(i) { return boardEl.children[i]; }
+
+  function press(i) {
+    if (busy || solved) return;
+    var cell = cellAt(i);
+    if (cell.classList.contains('open') || cell.classList.contains('done')) return;
+    timer.start();
+    cell.classList.add('open');
+    open.push(i);
+    G.haptic('move');
+    if (open.length < 2) return;
+
+    // открыты две карточки — это один ход
+    moves++;
+    movesEl.textContent = moves;
+    var a = open[0], b = open[1];
+    open = [];
+    if (deck[a] === deck[b]) {
+      [a, b].forEach(function (k) { cellAt(k).classList.remove('open'); cellAt(k).classList.add('done'); });
+      found++;
+      pairsEl.textContent = found + '/' + PAIRS;
+      if (found === PAIRS) {
+        solved = true;
+        timer.stop();
+        G.win('memory', moves, timer.seconds, moves + ' ходов · ' + G.fmtTime(timer.seconds));
+      }
+      return;
+    }
+    busy = true;
+    [a, b].forEach(function (k) { cellAt(k).classList.add('miss'); });
+    G.haptic('error');
+    setTimeout(function () {
+      [a, b].forEach(function (k) { cellAt(k).classList.remove('open', 'miss'); });
+      busy = false;
+    }, 800);
+  }
+
+  boardEl.addEventListener('click', function (ev) {
+    var c = ev.target.closest('.card-cell');
+    if (c) press(Number(c.dataset.i));
+  });
+
+  pairsEl.textContent = '0/' + PAIRS;
+  build();
+})();
+</script>
+</body>
+</html>
